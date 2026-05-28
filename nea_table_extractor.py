@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""
+nea_table_extractor.py
+======================
+Extract tables from Nepal Electricity Authority (NEA) Annual Report PDFs
+and export them to a formatted Excel workbook (.xlsx).
+
+Usage
+-----
+    python nea_table_extractor.py
+
+The script prompts for:
+    - PDF filename (e.g. NEA_Annual_Report_2022.pdf)
+    - Page numbers to extract (e.g. 45 or 45,46,47 or 45-48)
+
+Output
+------
+    <pdf_basename>_tables.xlsx  — one sheet per requested page.
+
+Supports all NEA Annual Reports 2016–2025, handling:
+    • Gridded tables (2016–2021): fixed borders, many columns
+    • Narrative-era tables (2022–2023): few/no borders, text-heavy pages
+    • Energy-balance tables (2024–2025): aggregated source-type rows
+    • Text-fallback: when pdfplumber finds no table, structured text
+      lines are parsed heuristically into rows and columns.
+
+Dependencies
+------------
+    pip install pdfplumber openpyxl pandas
+
+Author : Rabin Shrestha (rbnunited14@gmail.com)
+License: MIT
+"""
+
+import sys
+import re
+import os
+import pdfplumber
+import pandas as pd
+from openpyxl import Workbook
+from openpyxl.styles import (
+    Font, PatternFill, Alignment, Border, Side, numbers
+)
+from openpyxl.utils import get_column_letter
+
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+# NEA header background — dark navy used across most report years
+HEADER_FILL   = PatternFill("solid", fgColor="1F3864")
+HEADER_FONT   = Font(name="Arial", bold=True, color="FFFFFF", size=9)
+DATA_FONT     = Font(name="Arial", size=9)
+ALT_FILL      = PatternFill("solid", fgColor="EBF0F8")   # alternating row tint
+THIN          = Side(style="thin", color="BFBFBF")
+THICK         = Side(style="medium", color="4472C4")
+THIN_BORDER   = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+
+# pdfplumber extraction strategies, tried in order until tables are found
+EXTRACTION_STRATEGIES = [
+    # Strategy 1 — strict: both axes use drawn lines (best for gridded tables)
+    {
+        "label": "lines",
+        "settings": {
+            "vertical_strategy":   "lines",
+            "horizontal_strategy": "lines",
+            "snap_tolerance":      5,
+            "join_tolerance":      3,
+            "edge_min_length":     10,
+        },
+    },
+    # Strategy 2 — mixed: vertical lines + horizontal text alignment
+    # (handles tables where only column dividers are drawn, e.g. 2022–2023)
+    {
+        "label": "lines+text_h",
+        "settings": {
+            "vertical_strategy":   "lines",
+            "horizontal_strategy": "text",
+            "snap_tolerance":      5,
+            "join_tolerance":      3,
+            "text_x_tolerance":    3,
+            "text_y_tolerance":    3,
+        },
+    },
+    # Strategy 3 — pure text: infer rows and columns from word positions
+    # (last resort for narrative-heavy pages with no visible table borders)
+    {
+        "label": "text+text",
+        "settings": {
+            "vertical_strategy":   "text",
+            "horizontal_strategy": "text",
+            "snap_tolerance":      5,
+            "join_tolerance":      3,
+            "text_x_tolerance":    3,
+            "text_y_tolerance":    3,
+        },
+    },
+]
+
+# Minimum rows/cols to accept a pdfplumber result as a "real" table
+MIN_ROWS = 2
+MIN_COLS = 2
+
+
+# ---------------------------------------------------------------------------
+# Parsing helpers
+# ---------------------------------------------------------------------------
+
+def parse_page_input(raw: str) -> list[int]:
+    """
+    Convert a user page-number string into a sorted list of 1-based ints.
+
+    Accepts:
+        "45"          → [45]
+        "45,46,47"    → [45, 46, 47]
+        "45-48"       → [45, 46, 47, 48]
+        "45,47-49,52" → [45, 47, 48, 49, 52]
+
+    Raises ValueError for invalid tokens.
+    """
+    pages = set()
+    for token in raw.replace(" ", "").split(","):
+        if "-" in token:
+            parts = token.split("-")
+            if len(parts) != 2:
+                raise ValueError(f"Invalid range: '{token}'")
+            start, end = int(parts[0]), int(parts[1])
+            if start > end:
+                raise ValueError(f"Range start > end: '{token}'")
+            pages.update(range(start, end + 1))
+        else:
+            pages.add(int(token))
+    return sorted(pages)
+
+
+def is_numeric_cell(value: str) -> bool:
+    """Return True if the cell content looks like a number (with commas/parens)."""
+    if value is None:
+        return False
+    cleaned = value.strip().replace(",", "").replace("(", "-").replace(")", "")
+    try:
+        float(cleaned)
+        return True
+    except ValueError:
+        return False
+
+
+def clean_cell(value) -> str:
+    """Normalise a raw cell value: strip whitespace, collapse internal newlines."""
+    if value is None:
+        return ""
+    return re.sub(r"\s+", " ", str(value)).strip()
+
+
+# ---------------------------------------------------------------------------
+# Text-fallback parser
+# ---------------------------------------------------------------------------
+
+def text_to_table(text: str) -> list[list[str]]:
+    """
+    Convert plain-text page content to a list-of-rows table.
+
+    Heuristic approach used when pdfplumber finds no bordered table:
+    1. Split text into lines.
+    2. Drop lines that are clearly prose (long sentences) or page footers.
+    3. Detect column alignment by finding consistent whitespace gaps
+       across multiple lines.
+    4. Split each line at those gap positions.
+
+    This handles the narrative-era NEA reports (2022–2023) where
+    tables have no drawn borders and are rendered as spaced text.
+    """
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+
+    # Keep only lines that look data-like:
+    # - not too long (prose lines typically > 120 chars)
+    # - contain at least one digit or a known NEA keyword
+    NEA_KEYWORDS = re.compile(
+        r"\d|S\.N|S\.No|Shrawan|Bhadra|Ashwin|Kartik|Province|GWh|MWh|"
+        r"MW|MVA|NRs|IPP|NEA|Domestic|Commercial|Industrial|Total|Import|Export",
+        re.IGNORECASE,
+    )
+    data_lines = [ln for ln in lines if len(ln) <= 140 and NEA_KEYWORDS.search(ln)]
+
+    if not data_lines:
+        return []
+
+    # Find column-split positions: gaps of ≥ 3 spaces that appear in
+    # at least 40 % of data lines — these mark column boundaries.
+    gap_pattern = re.compile(r" {3,}")
+    gap_positions: dict[int, int] = {}
+    for line in data_lines:
+        seen_in_line = set()
+        for m in gap_pattern.finditer(line):
+            pos = m.start()
+            rounded = (pos // 4) * 4          # bucket to nearest 4 chars
+            if rounded not in seen_in_line:
+                gap_positions[rounded] = gap_positions.get(rounded, 0) + 1
+                seen_in_line.add(rounded)
+
+    threshold = max(2, len(data_lines) * 0.35)
+    split_cols = sorted(p for p, count in gap_positions.items() if count >= threshold)
+
+    if not split_cols:
+        # No consistent gaps → treat each line as a single cell
+        return [[ln.strip()] for ln in data_lines]
+
+    # Split each line at the detected column boundaries
+    rows = []
+    for line in data_lines:
+        row = []
+        prev = 0
+        for col in split_cols:
+            cell = line[prev:col].strip() if col <= len(line) else ""
+            row.append(cell)
+            prev = col
+        row.append(line[prev:].strip())   # last column
+        rows.append(row)
+
+    # Pad all rows to the same width
+    max_cols = max(len(r) for r in rows)
+    rows = [r + [""] * (max_cols - len(r)) for r in rows]
+
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Core extraction
+# ---------------------------------------------------------------------------
+
+def extract_tables_from_page(
+    pdf: pdfplumber.PDF,
+    page_number: int,          # 1-based
+) -> tuple[list[list[list[str]]], str]:
+    """
+    Extract all tables from a single PDF page.
+
+    Returns
+    -------
+    tables : list of tables, each table is a list of rows (list of str)
+    strategy_used : human-readable label of the strategy that succeeded
+    """
+    page = pdf.pages[page_number - 1]   # convert to 0-based index
+
+    # --- Try each pdfplumber strategy in order ---
+    for strategy in EXTRACTION_STRATEGIES:
+        raw_tables = page.extract_tables(table_settings=strategy["settings"])
+        # Keep only results that meet the minimum size threshold
+        valid = [
+            t for t in raw_tables
+            if t and len(t) >= MIN_ROWS and len(t[0]) >= MIN_COLS
+        ]
+        if valid:
+            cleaned = [
+                [[clean_cell(cell) for cell in row] for row in table]
+                for table in valid
+            ]
+            return cleaned, strategy["label"]
+
+    # --- Fallback: parse page text heuristically ---
+    page_text = page.extract_text() or ""
+    fallback_table = text_to_table(page_text)
+    if fallback_table and len(fallback_table) >= MIN_ROWS:
+        return [fallback_table], "text-fallback"
+
+    return [], "none"
+
+
+# ---------------------------------------------------------------------------
+# Terminal preview
+# ---------------------------------------------------------------------------
+
+def print_table_preview(
+    tables: list[list[list[str]]],
+    page_number: int,
+    strategy: str,
+    max_rows: int = 8,
+    max_col_width: int = 22,
+) -> None:
+    """Print a compact preview of extracted tables to the terminal."""
+    print(f"\n{'─' * 70}")
+    print(f"  Page {page_number}  │  Strategy: {strategy}  │  {len(tables)} table(s) found")
+    print(f"{'─' * 70}")
+
+    if not tables:
+        print("  ⚠  No table data extracted from this page.")
+        return
+
+    for t_idx, table in enumerate(tables):
+        n_rows = len(table)
+        n_cols = len(table[0]) if table else 0
+        print(f"\n  Table {t_idx + 1}:  {n_rows} rows × {n_cols} columns")
+
+        # Determine column widths for display (capped at max_col_width)
+        col_widths = []
+        for c in range(n_cols):
+            width = max(
+                len(str(row[c])) if c < len(row) else 0
+                for row in table[:max_rows]
+            )
+            col_widths.append(min(width, max_col_width))
+
+        shown_rows = table[:max_rows]
+        for r_idx, row in enumerate(shown_rows):
+            cells = []
+            for c_idx, cell in enumerate(row):
+                w = col_widths[c_idx] if c_idx < len(col_widths) else max_col_width
+                text = str(cell)[:w].ljust(w)
+                cells.append(text)
+            line = "  │ " + " │ ".join(cells) + " │"
+            if r_idx == 0:
+                # Header separator
+                sep = "  ├─" + "─┼─".join("─" * w for w in col_widths) + "─┤"
+                print("  ┌─" + "─┬─".join("─" * w for w in col_widths) + "─┐")
+                print(line)
+                print(sep)
+            else:
+                print(line)
+
+        if n_rows > max_rows:
+            print(f"  └─ ... {n_rows - max_rows} more rows not shown ...")
+        else:
+            print("  └─" + "─┴─".join("─" * w for w in col_widths) + "─┘")
+
+
+# ---------------------------------------------------------------------------
+# Excel writing
+# ---------------------------------------------------------------------------
+
+def _write_table_to_sheet(
+    ws,                             # openpyxl worksheet
+    table: list[list[str]],
+    start_row: int = 1,
+    start_col: int = 1,
+) -> int:
+    """
+    Write one table into a worksheet starting at (start_row, start_col).
+
+    Applies:
+    - Dark header row (row 0 of the table)
+    - Alternating row fills for readability
+    - Right-aligned numeric cells
+    - Thin grid borders on all cells
+    - Auto-sized column widths (capped at 45)
+
+    Returns the next available row after this table (with a 2-row gap).
+    """
+    n_cols = max(len(row) for row in table) if table else 0
+
+    for r_idx, row in enumerate(table):
+        excel_row = start_row + r_idx
+        is_header = (r_idx == 0)
+
+        for c_idx in range(n_cols):
+            cell_value = row[c_idx] if c_idx < len(row) else ""
+            cell = ws.cell(row=excel_row, column=start_col + c_idx, value=cell_value)
+
+            # Font and fill
+            if is_header:
+                cell.font  = HEADER_FONT
+                cell.fill  = HEADER_FILL
+                cell.alignment = Alignment(
+                    horizontal="center", vertical="center", wrap_text=True
+                )
+            else:
+                cell.font = DATA_FONT
+                # Alternating fill on even data rows
+                if r_idx % 2 == 0:
+                    cell.fill = ALT_FILL
+                # Right-align numerics, left-align text
+                if is_numeric_cell(cell_value):
+                    cell.alignment = Alignment(horizontal="right", vertical="center")
+                else:
+                    cell.alignment = Alignment(
+                        horizontal="left", vertical="center", wrap_text=True
+                    )
+
+            cell.border = THIN_BORDER
+
+    # --- Auto-size columns ---
+    for c_idx in range(n_cols):
+        col_letter = get_column_letter(start_col + c_idx)
+        max_len = 0
+        for r_idx in range(len(table)):
+            cell_val = table[r_idx][c_idx] if c_idx < len(table[r_idx]) else ""
+            max_len = max(max_len, len(str(cell_val)))
+        # Clamp between 8 and 45 characters
+        ws.column_dimensions[col_letter].width = min(max(max_len + 2, 8), 45)
+
+    # Freeze the header row
+    ws.freeze_panes = ws.cell(row=start_row + 1, column=start_col)
+
+    # Return the row index after this table + a 2-row spacer
+    return start_row + len(table) + 2
+
+
+def write_excel(
+    all_results: dict[int, tuple[list, str]],   # page_num → (tables, strategy)
+    pdf_path: str,
+) -> str:
+    """
+    Write all extracted tables into a single Excel workbook.
+
+    One sheet per requested page. If a page yielded multiple tables,
+    they are stacked vertically on the same sheet with a gap between them.
+
+    Returns the output file path.
+    """
+    wb = Workbook()
+    wb.remove(wb.active)   # remove the default blank sheet
+
+    for page_num in sorted(all_results.keys()):
+        tables, strategy = all_results[page_num]
+        sheet_name = f"Page {page_num}"
+        ws = wb.create_sheet(title=sheet_name)
+
+        # Sheet-level tab colour: blue for success, grey for no data
+        ws.sheet_properties.tabColor = "1F3864" if tables else "A6A6A6"
+
+        # Metadata header block (rows 1–3)
+        ws["A1"] = f"Source: {os.path.basename(pdf_path)}"
+        ws["A2"] = f"Page: {page_num}   │   Extraction strategy: {strategy}"
+        ws["A3"] = ""
+        for row in [1, 2]:
+            ws.cell(row=row, column=1).font = Font(
+                name="Arial", italic=True, size=8, color="595959"
+            )
+        ws.row_dimensions[1].height = 14
+        ws.row_dimensions[2].height = 14
+
+        if not tables:
+            ws["A4"] = "No table data found on this page."
+            ws["A4"].font = Font(name="Arial", italic=True, color="FF0000")
+            continue
+
+        current_row = 4
+        for t_idx, table in enumerate(tables):
+            if len(tables) > 1:
+                # Sub-label when multiple tables are on one page
+                label_cell = ws.cell(row=current_row, column=1,
+                                     value=f"Table {t_idx + 1}")
+                label_cell.font = Font(name="Arial", bold=True, size=9,
+                                       color="1F3864")
+                current_row += 1
+
+            current_row = _write_table_to_sheet(ws, table,
+                                                start_row=current_row,
+                                                start_col=1)
+
+    # Output path: same directory as the PDF
+    pdf_dir  = os.path.dirname(os.path.abspath(pdf_path))
+    pdf_base = os.path.splitext(os.path.basename(pdf_path))[0]
+    out_path = os.path.join("./Output", f"{pdf_base}_tables.xlsx") # Output file data in excel 
+
+    wb.save(out_path)
+    return out_path
+
+
+# ---------------------------------------------------------------------------
+# Main entry point
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    print("\n" + "═" * 70)
+    print("  NEA Annual Report — Table Extractor")
+    print("  Supports NEA PDFs 2016–2025 (all table formats)")
+    print("═" * 70)
+
+    # --- Prompt for PDF path ---
+    while True:
+        pdf_path = input("\n  PDF filename (or full path): ").strip()
+        if not pdf_path:
+            print("  ✗  No filename entered. Please try again.")
+            continue
+        # Allow bare filename if it exists in the current directory
+        if not os.path.isabs(pdf_path) and not os.path.exists(pdf_path):
+            local = os.path.join(os.getcwd(), pdf_path)
+            if os.path.exists(local):
+                pdf_path = local
+        if not os.path.exists(pdf_path):
+            print(f"  ✗  File not found: {pdf_path}")
+            continue
+        if not pdf_path.lower().endswith(".pdf"):
+            print("  ✗  File does not have a .pdf extension.")
+            continue
+        break
+
+    # --- Open PDF and show page count ---
+    try:
+        pdf = pdfplumber.open(pdf_path)
+        total_pages = len(pdf.pages)
+        print(f"\n  ✔  Opened: {os.path.basename(pdf_path)}  ({total_pages} pages)")
+    except Exception as e:
+        print(f"\n  ✗  Could not open PDF: {e}")
+        sys.exit(1)
+
+    # --- Prompt for page numbers ---
+    while True:
+        raw_pages = input(
+            f"\n  Page number(s) to extract [1–{total_pages}]\n"
+            "  (e.g.  45   or   45,46,47   or   45-48): "
+        ).strip()
+        if not raw_pages:
+            print("  ✗  No pages entered. Please try again.")
+            continue
+        try:
+            pages = parse_page_input(raw_pages)
+        except (ValueError, IndexError) as e:
+            print(f"  ✗  Invalid page input: {e}. Please try again.")
+            continue
+
+        # Validate all page numbers are in range
+        out_of_range = [p for p in pages if p < 1 or p > total_pages]
+        if out_of_range:
+            print(f"  ✗  Page(s) out of range (1–{total_pages}): {out_of_range}")
+            continue
+        break
+
+    print(f"\n  Extracting from {len(pages)} page(s): {pages}\n")
+
+    # --- Extract tables from each page ---
+    all_results: dict[int, tuple[list, str]] = {}
+    failed_pages: list[tuple[int, str]] = []
+
+    for page_num in pages:
+        try:
+            tables, strategy = extract_tables_from_page(pdf, page_num)
+            all_results[page_num] = (tables, strategy)
+            print_table_preview(tables, page_num, strategy)
+
+        except Exception as e:
+            reason = str(e)
+            failed_pages.append((page_num, reason))
+            all_results[page_num] = ([], f"ERROR: {reason}")
+            print(f"\n  ✗  Page {page_num} failed: {reason}")
+
+    pdf.close()
+
+    # --- Report any failures ---
+    if failed_pages:
+        print(f"\n  ⚠  {len(failed_pages)} page(s) could not be extracted:")
+        for pg, reason in failed_pages:
+            print(f"       Page {pg}: {reason}")
+
+    # --- Write Excel output ---
+    print(f"\n{'─' * 70}")
+    print("  Writing Excel file …")
+    try:
+        out_path = write_excel(all_results, pdf_path)
+        print(f"\n  ✔  Saved: {out_path}")
+        successful = sum(1 for t, _ in all_results.values() if t)
+        print(f"     Pages with data : {successful} / {len(pages)}")
+        print(f"     Sheets created  : {len(all_results)}")
+    except Exception as e:
+        print(f"\n  ✗  Failed to write Excel file: {e}")
+        sys.exit(1)
+
+    print("═" * 70 + "\n")
+
+
+if __name__ == "__main__":
+    main()
