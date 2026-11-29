@@ -1,0 +1,7 @@
+# AI-use log
+
+date | task | files changed | what I (Rabin) reviewed or tested
+--- | --- | --- | ---
+2026-11-29 | Compared repo, Downloads and USN_PhD copies of nea_table_extractor.py against README features (Claude Code) | none | Read the comparison; confirmed with my own disk search that NEApdfdataextractorv1.py does not exist
+2026-11-29 | Added project setting denying Read of **/*.pdf (Claude Code) | .claude/settings.json | Approved the file content before saving
+2026-11-29 | Replaced repo nea_table_extractor.py with newest working version from Downloads (Claude Code copied file, no code edits) | nea_table_extractor.py | Reviewed the git diff; test run blocked by Smart App Control on numpy/pandas

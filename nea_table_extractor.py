@@ -10,12 +10,15 @@ Usage
     python nea_table_extractor.py
 
 The script prompts for:
-    - PDF filename (e.g. NEA_Annual_Report_2022.pdf)
-    - Page numbers to extract (e.g. 45 or 45,46,47 or 45-48)
+    1. The folder where the NEA Annual Report PDFs are saved
+    2. Which report to use (picked by number from a list of the PDFs found)
+    3. Page numbers to extract (e.g. 45 or 45,46,47 or 45-48)
+It then offers to extract from another report in the same folder.
 
 Output
 ------
-    <pdf_basename>_tables.xlsx  — one sheet per requested page.
+    <folder>/Output/<pdf_basename>_tables.xlsx  — one sheet per requested page.
+    The Output folder is created inside the chosen folder if it does not exist.
 
 Supports all NEA Annual Reports 2016–2025, handling:
     • Gridded tables (2016–2021): fixed borders, many columns
@@ -28,7 +31,7 @@ Dependencies
 ------------
     pip install pdfplumber openpyxl pandas
 
-Author : Rabin Shrestha (rbnunited14@gmail.com)
+Author : Rabin Shrestha
 License: MIT
 """
 
@@ -101,6 +104,17 @@ EXTRACTION_STRATEGIES = [
 # Minimum rows/cols to accept a pdfplumber result as a "real" table
 MIN_ROWS = 2
 MIN_COLS = 2
+
+# A real table must have at least this many non-empty cells; smaller
+# results are page banners or header fragments (e.g. "A YEAR IN REVIEW").
+MIN_FILLED_CELLS = 4
+
+
+def is_real_table(table: list[list[str]]) -> bool:
+    """Reject banner/heading fragments that pdfplumber mistakes for tables."""
+    filled = [c for row in table for c in row if c]
+    rows_with_data = sum(1 for row in table if sum(1 for c in row if c) >= 2)
+    return len(filled) >= MIN_FILLED_CELLS and rows_with_data >= 2
 
 
 # ---------------------------------------------------------------------------
@@ -251,11 +265,13 @@ def extract_tables_from_page(
             t for t in raw_tables
             if t and len(t) >= MIN_ROWS and len(t[0]) >= MIN_COLS
         ]
-        if valid:
-            cleaned = [
-                [[clean_cell(cell) for cell in row] for row in table]
-                for table in valid
-            ]
+        cleaned = [
+            [[clean_cell(cell) for cell in row] for row in table]
+            for table in valid
+        ]
+        # Drop banner/heading fragments, keep only real tables
+        cleaned = [t for t in cleaned if is_real_table(t)]
+        if cleaned:
             return cleaned, strategy["label"]
 
     # --- Fallback: parse page text heuristically ---
@@ -448,10 +464,12 @@ def write_excel(
                                                 start_row=current_row,
                                                 start_col=1)
 
-    # Output path: same directory as the PDF
+    # Output path: an "Output" folder inside the folder that holds the PDF
     pdf_dir  = os.path.dirname(os.path.abspath(pdf_path))
     pdf_base = os.path.splitext(os.path.basename(pdf_path))[0]
-    out_path = os.path.join("./Output", f"{pdf_base}_tables.xlsx") # Output file data in excel 
+    out_dir  = os.path.join(pdf_dir, "Output")
+    os.makedirs(out_dir, exist_ok=True)
+    out_path = os.path.join(out_dir, f"{pdf_base}_tables.xlsx")
 
     wb.save(out_path)
     return out_path
@@ -461,31 +479,50 @@ def write_excel(
 # Main entry point
 # ---------------------------------------------------------------------------
 
-def main() -> None:
-    print("\n" + "═" * 70)
-    print("  NEA Annual Report — Table Extractor")
-    print("  Supports NEA PDFs 2016–2025 (all table formats)")
-    print("═" * 70)
+def natural_key(filename: str):
+    """Sort '2. Report' before '10. Report' (numbers compared as numbers)."""
+    return [int(part) if part.isdigit() else part.lower()
+            for part in re.split(r"(\d+)", filename)]
 
-    # --- Prompt for PDF path ---
+
+def ask_for_folder() -> tuple[str, list[str]]:
+    """Ask for the folder holding the reports; return it and its PDF names."""
     while True:
-        pdf_path = input("\n  PDF filename (or full path): ").strip()
-        if not pdf_path:
-            print("  ✗  No filename entered. Please try again.")
+        folder = input(
+            "\n  Folder where the NEA reports (PDFs) are saved\n"
+            "  (e.g.  D:\\NEA Reports   — press Enter for the current folder): "
+        ).strip().strip('"').strip("'")   # allow paths pasted with quotes
+        if not folder:
+            folder = os.getcwd()
+        folder = os.path.abspath(os.path.expanduser(folder))
+        if not os.path.isdir(folder):
+            print(f"  ✗  Folder not found: {folder}")
             continue
-        # Allow bare filename if it exists in the current directory
-        if not os.path.isabs(pdf_path) and not os.path.exists(pdf_path):
-            local = os.path.join(os.getcwd(), pdf_path)
-            if os.path.exists(local):
-                pdf_path = local
-        if not os.path.exists(pdf_path):
-            print(f"  ✗  File not found: {pdf_path}")
+        pdfs = sorted(
+            (f for f in os.listdir(folder) if f.lower().endswith(".pdf")),
+            key=natural_key,
+        )
+        if not pdfs:
+            print(f"  ✗  No PDF files in: {folder}")
             continue
-        if not pdf_path.lower().endswith(".pdf"):
-            print("  ✗  File does not have a .pdf extension.")
-            continue
-        break
+        return folder, pdfs
 
+
+def ask_for_report(folder: str, pdfs: list[str]) -> str:
+    """List the PDFs in the folder and return the full path of the chosen one."""
+    print(f"\n  PDF files in {folder}:")
+    for i, name in enumerate(pdfs, start=1):
+        size_mb = os.path.getsize(os.path.join(folder, name)) / 1_048_576
+        print(f"    {i:>3}.  {name}   ({size_mb:.1f} MB)")
+    while True:
+        choice = input(f"\n  Choose a report by number [1–{len(pdfs)}]: ").strip()
+        if choice.isdigit() and 1 <= int(choice) <= len(pdfs):
+            return os.path.join(folder, pdfs[int(choice) - 1])
+        print(f"  ✗  Please enter a number from 1 to {len(pdfs)}.")
+
+
+def process_report(pdf_path: str) -> None:
+    """Ask for page numbers in one report, extract tables, save to Excel."""
     # --- Open PDF and show page count ---
     try:
         pdf = pdfplumber.open(pdf_path)
@@ -493,7 +530,7 @@ def main() -> None:
         print(f"\n  ✔  Opened: {os.path.basename(pdf_path)}  ({total_pages} pages)")
     except Exception as e:
         print(f"\n  ✗  Could not open PDF: {e}")
-        sys.exit(1)
+        return
 
     # --- Prompt for page numbers ---
     while True:
@@ -554,9 +591,26 @@ def main() -> None:
         print(f"     Sheets created  : {len(all_results)}")
     except Exception as e:
         print(f"\n  ✗  Failed to write Excel file: {e}")
-        sys.exit(1)
+        print("     (If the file is open in Excel, close it and try again.)")
 
-    print("═" * 70 + "\n")
+
+def main() -> None:
+    print("\n" + "═" * 70)
+    print("  NEA Annual Report — Table Extractor")
+    print("  Supports NEA PDFs 2016–2025 (all table formats)")
+    print("═" * 70)
+
+    folder, pdfs = ask_for_folder()
+
+    while True:
+        pdf_path = ask_for_report(folder, pdfs)
+        process_report(pdf_path)
+        print("═" * 70)
+        again = input("\n  Extract from another report in this folder? (y/n): ")
+        if again.strip().lower() not in ("y", "yes"):
+            break
+
+    print("\n  Done.\n")
 
 
 if __name__ == "__main__":
