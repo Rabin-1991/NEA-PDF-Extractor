@@ -29,7 +29,7 @@ Supports all NEA Annual Reports 2016–2025, handling:
 
 Dependencies
 ------------
-    pip install pdfplumber openpyxl pandas
+    pip install pdfplumber openpyxl
 
 Author : Rabin Shrestha
 License: MIT
@@ -39,7 +39,6 @@ import sys
 import re
 import os
 import pdfplumber
-import pandas as pd
 from openpyxl import Workbook
 from openpyxl.styles import (
     Font, PatternFill, Alignment, Border, Side, numbers
