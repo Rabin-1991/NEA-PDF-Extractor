@@ -6,3 +6,4 @@ date | task | files changed | what I (Rabin) reviewed or tested
 2026-11-29 | Added project setting denying Read of **/*.pdf (Claude Code) | .claude/settings.json | Approved the file content before saving
 2026-11-29 | Replaced repo nea_table_extractor.py with newest working version from Downloads (Claude Code copied file, no code edits) | nea_table_extractor.py | Reviewed the git diff; test run blocked by Smart App Control on numpy/pandas
 2026-11-29 | Removed unused pandas import and pandas from install line; Excel writing was already openpyxl-only (Claude Code) | nea_table_extractor.py, AI_USE_LOG.md | Reviewed diff; ran 2016 p146-147, 2019 p217-224 and 2022 p202-206; Claude compared outputs with Sample Output: 2016 identical, 2022 same tables without the stray heading table
+2026-11-29 | Added .gitignore for Data/Output/ and Python cache files (Claude Code) | .gitignore, AI_USE_LOG.md | Approved the file content before saving; checked git status

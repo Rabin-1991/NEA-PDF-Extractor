@@ -1,0 +1,6 @@
+# Extractor output
+Data/Output/
+
+# Python cache
+__pycache__/
+*.pyc
