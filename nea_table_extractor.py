@@ -20,12 +20,8 @@ Output
     <folder>/Output/<pdf_basename>_tables.xlsx  — one sheet per requested page.
     The Output folder is created inside the chosen folder if it does not exist.
 
-Supports all NEA Annual Reports 2016–2025, handling:
-    • Gridded tables (2016–2021): fixed borders, many columns
-    • Narrative-era tables (2022–2023): few/no borders, text-heavy pages
-    • Energy-balance tables (2024–2025): aggregated source-type rows
-    • Text-fallback: when pdfplumber finds no table, structured text
-      lines are parsed heuristically into rows and columns.
+Tested on NEA Annual Reports 2016, 2019 and 2022 (see README). Other years may work but are untested.
+When pdfplumber finds no table, a text fallback parses whitespace-aligned lines into rows and columns.
 
 Dependencies
 ------------
@@ -73,7 +69,7 @@ EXTRACTION_STRATEGIES = [
         },
     },
     # Strategy 2 — mixed: vertical lines + horizontal text alignment
-    # (handles tables where only column dividers are drawn, e.g. 2022–2023)
+    # (uses drawn vertical lines for columns and text alignment for rows)
     {
         "label": "lines+text_h",
         "settings": {
@@ -181,8 +177,8 @@ def text_to_table(text: str) -> list[list[str]]:
        across multiple lines.
     4. Split each line at those gap positions.
 
-    This handles the narrative-era NEA reports (2022–2023) where
-    tables have no drawn borders and are rendered as spaced text.
+    Used when none of the pdfplumber strategies finds a table: rebuilds
+    rows and columns from whitespace-aligned text.
     """
     lines = [ln for ln in text.splitlines() if ln.strip()]
 
@@ -200,7 +196,7 @@ def text_to_table(text: str) -> list[list[str]]:
         return []
 
     # Find column-split positions: gaps of ≥ 3 spaces that appear in
-    # at least 40 % of data lines — these mark column boundaries.
+    # at least 35 % of data lines — these mark column boundaries.
     gap_pattern = re.compile(r" {3,}")
     gap_positions: dict[int, int] = {}
     for line in data_lines:
@@ -596,7 +592,7 @@ def process_report(pdf_path: str) -> None:
 def main() -> None:
     print("\n" + "═" * 70)
     print("  NEA Annual Report — Table Extractor")
-    print("  Supports NEA PDFs 2016–2025 (all table formats)")
+    print("  Tested on NEA reports 2016, 2019 and 2022")
     print("═" * 70)
 
     folder, pdfs = ask_for_folder()

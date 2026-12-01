@@ -16,5 +16,5 @@
   date | task | files changed | what I (Rabin) reviewed or tested.
 
 ## Project facts
-- The README currently describes features (S.N. anchor, 6-column slice, header/footer stripping, parent/child merge) that are NOT in any copy of the code. Never describe a feature as existing unless it is in the code and tested.
-- The newest working version is C:\Users\acem\Downloads\nea_table_extractor.py. It will replace the repo version.
+- The README was rewritten on 2026-12-01 to match the code. Never describe a feature as existing unless it is in the code and tested.
+- The repo copy of nea_table_extractor.py is the current version (the Downloads copy is older).
