@@ -14,6 +14,7 @@
 ## AI-use log (needed for journal disclosure)
 - After each completed task, append one line to AI_USE_LOG.md:
   date | task | files changed | what I (Rabin) reviewed or tested.
+- Don't add separate AI_USE_LOG.md lines for pushes; mention the push in the next task's log line.
 
 ## Project facts
 - The README was rewritten on 2026-12-01 to match the code. Never describe a feature as existing unless it is in the code and tested.
