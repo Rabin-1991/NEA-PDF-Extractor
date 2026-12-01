@@ -1,32 +1,135 @@
-# NEA Annual Report Data Extractor & Matrix Reconstructor
+# NEA Annual Report Table Extractor
 
-A specialized, high-accuracy data engineering pipeline built in Python to extract structured tabular generation data from the Nepal Electricity Authority (NEA) Annual Review PDFs. This pipeline is specifically designed to isolate table boundaries, strip out corporate page frames, eliminate background artifacts, and programmatically reconstruct fragmented multi-line cell text wraps into a single, cohesive, professionally formatted Excel workbook (`.xlsx`).
+Extracts tables from Nepal Electricity Authority (NEA) Annual Report PDFs into a formatted Excel workbook.
 
-## The Engineering Problem
+## What it does
 
-National grid data, generation profiles, and independent power producer (IPP) records within public utility reports like those from the NEA are frequently distributed as static PDF files. When trying to extract these tables programmatically for power system stability simulations, grid modeling, or demand forecasting, standard parsers face two major structural challenges:
+`nea_table_extractor.py` is a command-line script. When you run it, it asks three things:
 
-1. **Ghost Elements & Border Noise:** Corporate banners, page margins, running headers, and footers are captured by geometric text engines, creating offset columns and shifting the underlying matrix data out of alignment.
-2. **Multi-line Text Wrapping:** Long descriptive strings (such as developer names and project locations) wrap across multiple rows inside a single cell block. Standard extraction tools interpret each text wrap as a brand-new row, leaving numerical parameter cells blank and fracturing the continuity of your data rows.
+1. **Folder.** The folder where the NEA report PDFs are saved. Press Enter to use the current folder.
+2. **Report.** It lists the PDFs in that folder with numbers. You pick one by its number.
+3. **Pages.** One page (`45`), a list (`45,46,47`) or a range (`45-48`). You can mix them, for example `45,47-49`.
 
-This utility implements a custom topological column slicing framework combined with a **Serial-Number-Driven Parent/Child Merging Algorithm** to repair cell segmentations natively.
+For each page, the script prints a short preview of the tables it found in the terminal. It then saves the Excel file. At the end it asks whether you want to extract from another report in the same folder.
 
----
+## Requirements and install
 
-## Features
+- Python. Tested on 3.12.
+- Two libraries:
 
-- **Strict Table Isolation:** Automatically targets and anchors the real structural matrix using the `S.N.` column index, slicing exactly 6 columns from that anchor point and trimming off ghost outer page elements.
-- **Smart Multi-line Cell Reconstruction:** Evaluates the row structures. If a text string does not begin with an independent serial index or a dedicated subtotal phrase, the logic automatically processes it as a text wrap and merges the string pieces upward into the correct parent record.
-- **Global Page Header Stripping:** Clears out repeating column headers, page numbers, and fiscal year tags across multi-page document tables.
-- **Professional Engineering Layout:** Automatically generates native Excel sheets (`.xlsx`) using `openpyxl`, forcing typography rules to **Times New Roman (11pt)**, applying clean cell grid borders, bolding titles, right-aligning numerical data, and dynamically auto-fitting column widths to eliminate text clipping.
+```
+pip install pdfplumber openpyxl
+```
 
----
+Tested versions: pdfplumber 0.11.11, openpyxl 3.1.5.
 
-## Repository Structure
+## Getting the reports
 
-```text
-├── NEApdfdataextractorv1.py   # Core Python automated extraction program
-├── 4. 2018-2019.pdf           # Sample input NEA Annual Report PDF
-├── 5. 2019-2020.pdf           # Sample input NEA Annual Report PDF
-├── 4. 2018-2019_217-224.xlsx  # Perfect, isolated extracted Excel output
-└── README.md                  # Detailed documentation profile
+This repository does not include the NEA PDFs. Download the Annual Reports from the NEA website (https://nea.org.np/annual_report lists most years; recent reports may be on NEA directorate pages) and save them in one folder. For example, use a `Data/` folder in the repository. PDFs in `Data/` and the `Data/Output/` folder are git-ignored.
+
+## Usage
+
+```
+python nea_table_extractor.py
+```
+
+Example session (paths and file names are made up):
+
+```
+  Folder where the NEA reports (PDFs) are saved
+  (e.g.  D:\NEA Reports   — press Enter for the current folder): D:\NEA\Data
+
+  PDF files in D:\NEA\Data:
+      1.  1. NEA Annual Report_2016.pdf   (12.3 MB)
+      2.  4. NEA Annual Report_2019.pdf   (15.8 MB)
+
+  Choose a report by number [1–2]: 1
+
+  ✔  Opened: 1. NEA Annual Report_2016.pdf  (220 pages)
+
+  Page number(s) to extract [1–220]
+  (e.g.  45   or   45,46,47   or   45-48): 146-147
+
+  (preview of each page's tables)
+
+  ✔  Saved: D:\NEA\Data\Output\1. NEA Annual Report_2016_tables.xlsx
+
+  Extract from another report in this folder? (y/n): n
+```
+
+**Which page number to enter:** the page's position in the PDF file. The first page of the file is page 1. This is the number your PDF viewer shows in its page box. It is often different from the page number printed on the page. The code uses `page = pdf.pages[page_number - 1]`.
+
+## How tables are found
+
+For each page, the script tries three pdfplumber settings in this order and stops at the first one that finds a table:
+
+1. `lines`: rows and columns from drawn lines.
+2. `lines+text_h`: columns from drawn lines, rows from text position.
+3. `text+text`: rows and columns from text position.
+
+A result counts as a table only if it has at least 2 rows and 2 columns, at least 4 filled cells, and at least 2 rows with 2 or more values (`is_real_table`). This drops page banners and headings that pdfplumber reads as tables.
+
+If none of the three settings finds a table, a text fallback runs:
+
+- It keeps lines of 140 characters or less that contain a digit or an NEA keyword (for example S.N, Province, GWh, MW, NRs, IPP, Total, Import, Export, or the month names Shrawan, Bhadra, Ashwin and Kartik).
+- It looks for gaps of 3 or more spaces. A gap position that appears in at least 35% of the kept lines (and at least 2 lines) becomes a column break.
+- If no column breaks are found, each line becomes one cell.
+
+The strategy used for each page is shown in the preview and in the Excel sheet.
+
+## Output
+
+- File: `<folder>/Output/<pdf name>_tables.xlsx`. The `Output` folder is created if needed.
+- An existing file with the same name is overwritten.
+- One sheet per page, named `Page N`.
+- Rows 1–2: source file name, page number and extraction strategy.
+- Tables start at row 4. If a page has more than one table, each is labelled `Table k`, with a gap between tables.
+- Sheet tab is navy when the page has data and grey when it has none. A page with no data says "No table data found on this page."
+- Formatting: Arial 9. The first row of each table is the header (navy fill, white bold text). Data rows are striped. Numbers are right-aligned. Thin borders on all cells.
+- The table's header row is frozen. If a sheet has several tables, the freeze is at the last table's header. Column widths are set from the content, between 8 and 45.
+
+See `Sample Output/` for example workbooks.
+
+## Tested on
+
+- 2016 report, pages 146–147. Output matches `Sample Output/1. NEA Annual Report_2016_tables.xlsx`.
+- 2019 report, pages 217–224.
+- 2022 report, pages 202–206. Output matches `Sample Output/7. NEA Annual Report_2022_tables.xlsx`. The false "A YEAR IN REVIEW" heading table is no longer produced.
+
+Other years and pages have not been checked.
+
+## Known limitations
+
+- A table that runs over several pages is not merged. Continuation pages lose the column headers.
+- Page headers and footers are not stripped.
+- Some date cells hold several values in one cell.
+- The text fallback is a heuristic. Check its output by hand.
+- No OCR. Scanned PDFs (images of pages) will not give tables.
+
+## Repository contents
+
+- `nea_table_extractor.py`: the extractor script.
+- `Sample Output/1. NEA Annual Report_2016_tables.xlsx`: example output, 2016 report, pages 146–147.
+- `Sample Output/7. NEA Annual Report_2022_tables.xlsx`: example output, 2022 report, pages 202–206.
+- `README.md`: this file.
+- `LICENSE`: MIT licence.
+- `AI_USE_LOG.md`: log of AI assistance used in this project.
+- `CLAUDE.md`: working rules for the Claude Code AI assistant.
+- `.claude/settings.json`: Claude Code project settings.
+- `.gitignore`: files git does not track (report PDFs, output folder, Python cache).
+
+## Planned (not yet implemented)
+
+Anchor column, column count and keyword list as user settings; an option to read HTML tables from a web page; tests on other agencies' reports.
+
+## Licence
+
+MIT. See `LICENSE`.
+
+The NEA reports are published by the Nepal Electricity Authority and are not part of this repository or its licence. Cite NEA as the source of any figures extracted with this tool.
+
+## Author
+
+Rabin Shrestha.
+
+AI assistance used in this project is logged in `AI_USE_LOG.md`.
