@@ -7,3 +7,6 @@ __pycache__/
 
 # NEA report PDFs (download from nea.org.np; not redistributed)
 Data/*.pdf
+
+# Stray output folder at repo root (use Sample Output/ instead)
+/Output/
