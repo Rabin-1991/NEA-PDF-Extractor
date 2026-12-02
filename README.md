@@ -77,6 +77,24 @@ If none of the three settings finds a table, a text fallback runs:
 
 The strategy used for each page is shown in the preview and in the Excel sheet.
 
+## Settings
+
+The values above can be changed without editing the code. Copy `settings.example.json` to `settings.json` in the same folder as the script and edit it. You only need to include the values you want to change.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `strategies` | `["lines", "lines+text_h", "text+text"]` | Which pdfplumber settings to try, in order |
+| `min_rows`, `min_cols` | `2`, `2` | Minimum table size (`min_rows` also applies to the text fallback) |
+| `min_filled_cells` | `4` | Minimum non-empty cells for a real table |
+| `text_fallback_keywords` | see example file | Text fallback keeps lines matching any of these (regex, case-insensitive; write `\` as `\\` in JSON) |
+| `max_line_length` | `140` | Text fallback drops longer lines |
+| `column_gap_threshold` | `0.35` | Share of kept lines a gap must appear in to become a column break |
+| `min_gap_rows` | `2` | Minimum number of lines a gap must appear in |
+
+At start-up the script prints one line saying whether it used the defaults or `settings.json`, and which values were changed. Without `settings.json`, the defaults in the table are used. If the file cannot be read, all defaults are used. An invalid value or unknown key is skipped with a short warning, and the default is used for that value.
+
+`settings.json` is not tracked by git. `.claude/settings.json` is a different file (Claude Code settings).
+
 ## Output
 
 - File: `<folder>/Output/<pdf name>_tables.xlsx`. The `Output` folder is created if needed.
@@ -109,6 +127,7 @@ Other years and pages have not been checked.
 ## Repository contents
 
 - `nea_table_extractor.py`: the extractor script.
+- `settings.example.json`: all adjustable settings with their defaults (see Settings).
 - `Sample Output/1. NEA Annual Report_2016_tables.xlsx`: example output, 2016 report, pages 146–147.
 - `Sample Output/7. NEA Annual Report_2022_tables.xlsx`: example output, 2022 report, pages 202–206.
 - `README.md`: this file.
@@ -116,11 +135,11 @@ Other years and pages have not been checked.
 - `AI_USE_LOG.md`: log of AI assistance used in this project.
 - `CLAUDE.md`: working rules for the Claude Code AI assistant.
 - `.claude/settings.json`: Claude Code project settings.
-- `.gitignore`: files git does not track (report PDFs, output folder, Python cache).
+- `.gitignore`: files git does not track (report PDFs, output folder, Python cache, personal `settings.json`).
 
 ## Planned (not yet implemented)
 
-Anchor column, column count and keyword list as user settings; an option to read HTML tables from a web page; tests on other agencies' reports.
+An option to start each table at a chosen column header (such as S.N.) with a fixed number of columns; an option to read HTML tables from a web page; tests on other agencies' reports.
 
 ## Licence
 

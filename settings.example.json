@@ -1,0 +1,14 @@
+{
+  "text_fallback_keywords": [
+    "\\d", "S\\.N", "S\\.No", "Shrawan", "Bhadra", "Ashwin", "Kartik",
+    "Province", "GWh", "MWh", "MW", "MVA", "NRs", "IPP", "NEA",
+    "Domestic", "Commercial", "Industrial", "Total", "Import", "Export"
+  ],
+  "max_line_length": 140,
+  "column_gap_threshold": 0.35,
+  "min_gap_rows": 2,
+  "min_filled_cells": 4,
+  "min_rows": 2,
+  "min_cols": 2,
+  "strategies": ["lines", "lines+text_h", "text+text"]
+}

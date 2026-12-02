@@ -23,6 +23,9 @@ Output
 Tested on NEA Annual Reports 2016, 2019 and 2022 (see README). Other years may work but are untested.
 When pdfplumber finds no table, a text fallback parses whitespace-aligned lines into rows and columns.
 
+Settings: an optional settings.json next to this script overrides the defaults
+in DEFAULT_SETTINGS (see settings.example.json). Without it, defaults are used.
+
 Dependencies
 ------------
     pip install pdfplumber openpyxl
@@ -34,6 +37,7 @@ License: MIT
 import sys
 import re
 import os
+import json
 import pdfplumber
 from openpyxl import Workbook
 from openpyxl.styles import (
@@ -96,20 +100,119 @@ EXTRACTION_STRATEGIES = [
     },
 ]
 
-# Minimum rows/cols to accept a pdfplumber result as a "real" table
-MIN_ROWS = 2
-MIN_COLS = 2
+# ---------------------------------------------------------------------------
+# Adjustable settings (optional settings.json next to this script)
+# ---------------------------------------------------------------------------
 
-# A real table must have at least this many non-empty cells; smaller
-# results are page banners or header fragments (e.g. "A YEAR IN REVIEW").
-MIN_FILLED_CELLS = 4
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "settings.json")
+
+DEFAULT_SETTINGS = {
+    # Text fallback keeps a line only if it matches one of these regex
+    # patterns (joined with "|", case-insensitive).
+    "text_fallback_keywords": [
+        r"\d", r"S\.N", r"S\.No", "Shrawan", "Bhadra", "Ashwin", "Kartik",
+        "Province", "GWh", "MWh", "MW", "MVA", "NRs", "IPP", "NEA",
+        "Domestic", "Commercial", "Industrial", "Total", "Import", "Export",
+    ],
+    # Text fallback drops lines longer than this (likely prose)
+    "max_line_length": 140,
+    # A whitespace gap marks a column if it appears in at least this share
+    # of data lines, and in at least min_gap_rows lines
+    "column_gap_threshold": 0.35,
+    "min_gap_rows": 2,
+    # A real table must have at least this many non-empty cells; smaller
+    # results are page banners or header fragments (e.g. "A YEAR IN REVIEW").
+    "min_filled_cells": 4,
+    # Minimum rows/cols to accept a table (min_rows also applies to the
+    # text-fallback result)
+    "min_rows": 2,
+    "min_cols": 2,
+    # pdfplumber strategies to try, in order (labels from EXTRACTION_STRATEGIES)
+    "strategies": [s["label"] for s in EXTRACTION_STRATEGIES],
+}
+
+
+def _check_setting(key: str, value) -> str | None:
+    """Return a short error message if value is invalid for key, else None."""
+    if key == "text_fallback_keywords":
+        if (not isinstance(value, list) or not value
+                or not all(isinstance(k, str) and k for k in value)):
+            return "must be a non-empty list of non-empty text patterns"
+        try:
+            re.compile("|".join(value))
+        except re.error as e:
+            return f"invalid regex pattern ({e})"
+    elif key == "strategies":
+        labels = [s["label"] for s in EXTRACTION_STRATEGIES]
+        if (not isinstance(value, list) or not value
+                or not all(isinstance(v, str) and v in labels for v in value)
+                or len(set(value)) != len(value)):
+            return f"must be a non-empty list of distinct names from {labels}"
+    elif key == "column_gap_threshold":
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not 0 < value <= 1):
+            return "must be a number above 0 and at most 1"
+    elif isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return "must be a whole number of 1 or more"
+    return None
+
+
+def load_settings(path: str = SETTINGS_FILE) -> tuple[dict, str]:
+    """
+    Merge an optional settings.json over DEFAULT_SETTINGS.
+
+    No file → all defaults. Unreadable file → all defaults plus a warning.
+    Missing value → its default. Invalid value or unknown key → default /
+    ignored, with a short warning. Returns (settings, one-line status).
+    """
+    settings = dict(DEFAULT_SETTINGS)
+    if not os.path.isfile(path):
+        return settings, "Settings: defaults (no settings.json found)"
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            user = json.load(f)
+        if not isinstance(user, dict):
+            raise ValueError("top level must be an object { ... }")
+    except (OSError, ValueError) as e:
+        print(f"  ⚠  settings.json could not be read ({e}); using defaults.")
+        return settings, "Settings: defaults (settings.json could not be read)"
+
+    changed = []
+    for key, value in user.items():
+        if key not in DEFAULT_SETTINGS:
+            print(f"  ⚠  settings.json: unknown key '{key}' ignored.")
+            continue
+        error = _check_setting(key, value)
+        if error:
+            default = DEFAULT_SETTINGS[key]
+            shown = "the default" if isinstance(default, list) else f"default {default}"
+            print(f"  ⚠  settings.json: '{key}' {error}; using {shown}.")
+            continue
+        settings[key] = value
+        if value != DEFAULT_SETTINGS[key]:
+            changed.append(key)
+    detail = f"changed: {', '.join(changed)}" if changed else "no values changed"
+    return settings, f"Settings: settings.json ({detail})"
+
+
+def use_settings(settings: dict) -> None:
+    """Make settings active and compile the text-fallback keyword pattern."""
+    global SETTINGS, KEYWORD_PATTERN
+    SETTINGS = settings
+    KEYWORD_PATTERN = re.compile(
+        "|".join(settings["text_fallback_keywords"]), re.IGNORECASE
+    )
+
+
+use_settings(dict(DEFAULT_SETTINGS))   # defaults until main() loads the file
 
 
 def is_real_table(table: list[list[str]]) -> bool:
     """Reject banner/heading fragments that pdfplumber mistakes for tables."""
     filled = [c for row in table for c in row if c]
     rows_with_data = sum(1 for row in table if sum(1 for c in row if c) >= 2)
-    return len(filled) >= MIN_FILLED_CELLS and rows_with_data >= 2
+    return len(filled) >= SETTINGS["min_filled_cells"] and rows_with_data >= 2
 
 
 # ---------------------------------------------------------------------------
@@ -183,20 +286,19 @@ def text_to_table(text: str) -> list[list[str]]:
     lines = [ln for ln in text.splitlines() if ln.strip()]
 
     # Keep only lines that look data-like:
-    # - not too long (prose lines typically > 120 chars)
-    # - contain at least one digit or a known NEA keyword
-    NEA_KEYWORDS = re.compile(
-        r"\d|S\.N|S\.No|Shrawan|Bhadra|Ashwin|Kartik|Province|GWh|MWh|"
-        r"MW|MVA|NRs|IPP|NEA|Domestic|Commercial|Industrial|Total|Import|Export",
-        re.IGNORECASE,
-    )
-    data_lines = [ln for ln in lines if len(ln) <= 140 and NEA_KEYWORDS.search(ln)]
+    # - not too long (prose lines typically > 120 chars; limit is max_line_length)
+    # - contain at least one digit or a known NEA keyword (text_fallback_keywords)
+    data_lines = [
+        ln for ln in lines
+        if len(ln) <= SETTINGS["max_line_length"] and KEYWORD_PATTERN.search(ln)
+    ]
 
     if not data_lines:
         return []
 
-    # Find column-split positions: gaps of ≥ 3 spaces that appear in
-    # at least 35 % of data lines — these mark column boundaries.
+    # Find column-split positions: gaps of ≥ 3 spaces that appear in at
+    # least column_gap_threshold (default 35 %) of data lines, and in at
+    # least min_gap_rows lines — these mark column boundaries.
     gap_pattern = re.compile(r" {3,}")
     gap_positions: dict[int, int] = {}
     for line in data_lines:
@@ -208,7 +310,8 @@ def text_to_table(text: str) -> list[list[str]]:
                 gap_positions[rounded] = gap_positions.get(rounded, 0) + 1
                 seen_in_line.add(rounded)
 
-    threshold = max(2, len(data_lines) * 0.35)
+    threshold = max(SETTINGS["min_gap_rows"],
+                    len(data_lines) * SETTINGS["column_gap_threshold"])
     split_cols = sorted(p for p, count in gap_positions.items() if count >= threshold)
 
     if not split_cols:
@@ -252,13 +355,16 @@ def extract_tables_from_page(
     """
     page = pdf.pages[page_number - 1]   # convert to 0-based index
 
-    # --- Try each pdfplumber strategy in order ---
-    for strategy in EXTRACTION_STRATEGIES:
+    # --- Try each selected pdfplumber strategy in order ---
+    by_label = {s["label"]: s for s in EXTRACTION_STRATEGIES}
+    for label in SETTINGS["strategies"]:
+        strategy = by_label[label]
         raw_tables = page.extract_tables(table_settings=strategy["settings"])
         # Keep only results that meet the minimum size threshold
         valid = [
             t for t in raw_tables
-            if t and len(t) >= MIN_ROWS and len(t[0]) >= MIN_COLS
+            if t and len(t) >= SETTINGS["min_rows"]
+            and len(t[0]) >= SETTINGS["min_cols"]
         ]
         cleaned = [
             [[clean_cell(cell) for cell in row] for row in table]
@@ -272,7 +378,7 @@ def extract_tables_from_page(
     # --- Fallback: parse page text heuristically ---
     page_text = page.extract_text() or ""
     fallback_table = text_to_table(page_text)
-    if fallback_table and len(fallback_table) >= MIN_ROWS:
+    if fallback_table and len(fallback_table) >= SETTINGS["min_rows"]:
         return [fallback_table], "text-fallback"
 
     return [], "none"
@@ -594,6 +700,10 @@ def main() -> None:
     print("  NEA Annual Report — Table Extractor")
     print("  Tested on NEA reports 2016, 2019 and 2022")
     print("═" * 70)
+
+    settings, status = load_settings()
+    use_settings(settings)
+    print(f"  {status}")
 
     folder, pdfs = ask_for_folder()
 
